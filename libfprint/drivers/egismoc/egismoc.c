@@ -359,7 +359,17 @@ egismoc_wait_finger_ssm_done (FpiSsm   *ssm,
   self->wait_finger_ssm = NULL;
   self->wait_finger_start = 0;
 
-  if (error)
+  if (!error)
+    return;
+
+  /*
+   * Fail the parent task SSM so that its done callback clears task_ssm and
+   * reports the action error. Reporting the error directly here would leave
+   * task_ssm dangling, tripping the assertion in egismoc_open on next open.
+   */
+  if (self->task_ssm)
+    fpi_ssm_mark_failed (self->task_ssm, error);
+  else
     fpi_device_action_error (device, error);
 }
 
