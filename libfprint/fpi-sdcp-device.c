@@ -22,6 +22,8 @@
 #include "fpi-log.h"
 #include "fpi-sdcp-device-private.h"
 
+#include <glib/gstdio.h>
+
 #include <openssl/core_names.h>
 #include <openssl/ecdh.h>
 #include <openssl/evp.h>
@@ -461,6 +463,44 @@ sdcp_get_boot_id (void)
  */
 
 static char *storage_path = NULL;
+static char *state_dir_path = NULL;
+
+/*
+ * Claims used to be cached directly under STATE_DIRECTORY as
+ * <driver>/<device_id>/sdcp-claim. Under fprintd that directory is also its
+ * print storage, where every top-level entry is taken to be a username, so the
+ * cache showed up as a user named after the driver. Remove such a leftover
+ * claim; directories are only removed if they end up empty.
+ */
+static void
+sdcp_remove_legacy_cached_claim (const gchar *driver,
+                                 const gchar *device_id)
+{
+  g_autofree gchar *driver_dir = NULL;
+  g_autofree gchar *device_dir = NULL;
+  g_autofree gchar *legacy_claim = NULL;
+
+  if (state_dir_path == NULL)
+    return;
+
+  driver_dir = g_build_filename (state_dir_path, driver, NULL);
+  device_dir = g_build_filename (driver_dir, device_id, NULL);
+  legacy_claim = g_build_filename (device_dir, "sdcp-claim", NULL);
+
+  if (g_file_test (legacy_claim, G_FILE_TEST_IS_REGULAR) &&
+      g_unlink (legacy_claim) == 0)
+    fp_dbg ("Removed legacy SDCP claim cache file \"%s\"", legacy_claim);
+
+  /*
+   * Also clean up the directories when the claim file itself was already
+   * deleted. rmdir only succeeds on empty directories, so this never touches
+   * anything that holds data.
+   */
+  if (g_rmdir (device_dir) == 0)
+    fp_dbg ("Removed empty legacy SDCP cache directory \"%s\"", device_dir);
+  if (g_rmdir (driver_dir) == 0)
+    fp_dbg ("Removed empty legacy SDCP cache directory \"%s\"", driver_dir);
+}
 
 static const gchar *
 fpi_sdcp_device_get_cached_claim_path (FpiSdcpDevice *self)
@@ -491,13 +531,22 @@ fpi_sdcp_device_get_cached_claim_path (FpiSdcpDevice *self)
             {
               g_auto(GStrv) elems = NULL;
               elems = g_strsplit (base_path, ":", -1);
-              storage_path = g_strdup (elems[0]);
+              state_dir_path = g_strdup (elems[0]);
             }
           else if (*base_path)
             {
-              storage_path = g_strdup (base_path);
+              state_dir_path = g_strdup (base_path);
             }
         }
+
+      /*
+       * The state directory is shared with the program using libfprint
+       * (fprintd keeps one directory per user there), so keep the cache in a
+       * dot-directory that cannot be a username, and one level deeper so it
+       * does not look like a per-user print tree (<user>/<driver>/<device>).
+       */
+      if (state_dir_path != NULL)
+        storage_path = g_build_filename (state_dir_path, ".libfprint", "sdcp", NULL);
     }
 
   if (storage_path == NULL)
@@ -506,6 +555,8 @@ fpi_sdcp_device_get_cached_claim_path (FpiSdcpDevice *self)
   driver = g_strdup (fp_device_get_driver (device));
   device_id = g_strdup (fp_device_get_device_id (device));
   path = g_build_filename (storage_path, driver, device_id, NULL);
+
+  sdcp_remove_legacy_cached_claim (driver, device_id);
 
   if (g_mkdir_with_parents (path, 0700) < 0)
     {
