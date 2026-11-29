@@ -439,6 +439,38 @@ sdcp_test_verify_connect_cached (void)
 }
 
 static void
+sdcp_test_reset_claim (void)
+{
+  g_autoptr(FpDevice) device = g_object_new (FPI_TYPE_TEST_SDCP_DEVICE, NULL);
+  g_autoptr(FpDevice) device2 = NULL;
+  FpiSdcpDevice *sdcp_dev = FPI_SDCP_DEVICE (device);
+  g_autoptr(FpiSdcpConnectResponse) response = sdcp_test_get_test_response();
+  g_autofree guchar *public_key = NULL;
+
+  fp_device_open_sync (device, NULL, NULL);
+
+  /* connect, which also caches the claim */
+  g_assert (fpi_sdcp_set_host_keys (sdcp_dev, TEST_HOST_PRIVATE_KEY, TEST_HOST_RANDOM));
+  g_assert (fpi_sdcp_derive_keys_and_verify_connect (sdcp_dev, response));
+  g_assert (fpi_sdcp_device_is_connected (sdcp_dev));
+
+  fpi_sdcp_device_reset_claim (sdcp_dev);
+
+  /* no longer connected, and new host keys were generated */
+  g_assert (!fpi_sdcp_device_is_connected (sdcp_dev));
+  public_key = fpi_sdcp_get_host_public_key (sdcp_dev);
+  g_assert (memcmp (public_key, TEST_HOST_PUBLIC_KEY, SDCP_PUBLIC_KEY_SIZE) != 0);
+
+  fp_device_close_sync (device, NULL, NULL);
+
+  /* the cached claim was deleted too, so a new instance is not connected */
+  device2 = g_object_new (FPI_TYPE_TEST_SDCP_DEVICE, NULL);
+  fp_device_open_sync (device2, NULL, NULL);
+  g_assert (!fpi_sdcp_device_is_connected (FPI_SDCP_DEVICE (device2)));
+  fp_device_close_sync (device2, NULL, NULL);
+}
+
+static void
 sdcp_test_verify_connect (void)
 {
   g_autoptr(FpDevice) device = g_object_new (FPI_TYPE_TEST_SDCP_DEVICE, NULL);
@@ -563,6 +595,7 @@ main (int argc, char *argv[])
   g_test_add_func ("/sdcp/generate_random", sdcp_test_generate_random);
   g_test_add_func ("/sdcp/generate_enrollment_id", sdcp_test_generate_enrollment_id);
   g_test_add_func ("/sdcp/get_cert_length_from_buf", sdcp_test_get_cert_length_from_buf);
+  g_test_add_func ("/sdcp/reset_claim", sdcp_test_reset_claim);
 
   return g_test_run ();
 }

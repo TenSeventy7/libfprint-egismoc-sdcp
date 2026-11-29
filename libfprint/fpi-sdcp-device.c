@@ -528,7 +528,9 @@ fpi_sdcp_device_delete_cached_claim (FpiSdcpDevice *self)
 
   path = fpi_sdcp_device_get_cached_claim_path (self);
 
-  if (!g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
+  /* NULL if the cache directory could not be created */
+  if (path == NULL ||
+      !g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
     return;
 
   file = g_file_new_for_path (path);
@@ -622,11 +624,18 @@ fpi_sdcp_device_cache_connected_claim (FpiSdcpDevice *self)
   g_variant_store (claim, data);
 
   path = fpi_sdcp_device_get_cached_claim_path (self);
+  if (path == NULL)
+    {
+      fp_dbg ("No SDCP claim cache location available; claim not cached");
+      return;
+    }
+
   g_file_set_contents (path, (const gchar *) data, data_len, &err);
   if (err)
     {
       fp_err ("Error when writing SDCP claim cache to file (\"%s\"): %s",
               path, err->message);
+      return;
     }
 
   fp_dbg ("Cached SDCP claim to file \"%s\"", path);
@@ -663,6 +672,9 @@ fpi_sdcp_device_get_cached_claim_variant (FpiSdcpDevice *self)
   GVariant *variant;
 
   path = fpi_sdcp_device_get_cached_claim_path (self);
+
+  if (path == NULL)
+    return NULL;
 
   if (!g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_REGULAR))
     {
@@ -1135,6 +1147,41 @@ fpi_sdcp_device_is_connected (FpiSdcpDevice *device)
     return FALSE;
 
   return !sdcp_is_claim_expired (device);
+}
+
+/**
+ * fpi_sdcp_device_reset_claim:
+ * @device: The #FpiSdcpDevice
+ *
+ * Discards the current connection claim, both in memory and the cached claim
+ * file, and generates new host keys so that the next call to
+ * fpi_sdcp_device_is_connected() returns %FALSE and the driver performs a full
+ * SDCP `Connect`.
+ *
+ * A cached claim can become stale without the host noticing: if another
+ * process (or another libfprint instance using a different cache location)
+ * performs a new `Connect`, the device replaces its secrets and anything
+ * derived from the old claim (identify MACs, enrollment IDs) is rejected or
+ * fails verification. Drivers should call this when they detect such a
+ * mismatch, or before operations that must not run on a stale claim.
+ */
+void
+fpi_sdcp_device_reset_claim (FpiSdcpDevice *device)
+{
+  FpiSdcpDevicePrivate *priv = fpi_sdcp_device_get_instance_private (device);
+
+  fp_dbg ("Resetting SDCP claim; a new Connect will be required.");
+
+  fpi_sdcp_device_delete_cached_claim (device);
+
+  /* also clears is_connected */
+  fpi_sdcp_set_host_keys (device, NULL, NULL);
+
+  memset (priv->key_agreement, 0, SDCP_KEY_AGREEMENT_SIZE);
+  memset (priv->master_secret, 0, SDCP_MASTER_SECRET_SIZE);
+  memset (priv->application_secret, 0, SDCP_APPLICATION_SECRET_SIZE);
+  memset (priv->application_symmetric_key, 0, SDCP_APPLICATION_SYMMETRIC_KEY_SIZE);
+  priv->claim_connected_time = 0;
 }
 
 /**
