@@ -359,7 +359,17 @@ egismoc_wait_finger_ssm_done (FpiSsm   *ssm,
   self->wait_finger_ssm = NULL;
   self->wait_finger_start = 0;
 
-  if (error)
+  if (!error)
+    return;
+
+  /*
+   * Fail the parent task SSM so that its done callback clears task_ssm and
+   * reports the action error. Reporting the error directly here would leave
+   * task_ssm dangling, tripping the assertion in egismoc_open on next open.
+   */
+  if (self->task_ssm)
+    fpi_ssm_mark_failed (self->task_ssm, error);
+  else
     fpi_device_action_error (device, error);
 }
 
@@ -1310,6 +1320,20 @@ egismoc_enroll_run_state (FpiSsm   *ssm,
   switch (fpi_ssm_get_cur_state (ssm))
     {
     case ENROLL_SDCP_CONNECT:
+      /*
+       * Always establish a fresh connection before enrolling. A claim
+       * restored from cache may be stale (another process may have connected
+       * since), and the device only reveals that by rejecting the final
+       * commit, after the user has already done every capture. A Connect is
+       * cheap, so it is not worth the risk.
+       *
+       * Skipped under emulation: the recorded tests replay a fixed cached
+       * claim, and a real Connect uses random host keys that cannot match
+       * the recording.
+       */
+      if (g_strcmp0 (g_getenv ("FP_DEVICE_EMULATION"), "1") != 0)
+        fpi_sdcp_device_reset_claim (sdcp_dev);
+
       if (fpi_sdcp_device_is_connected (sdcp_dev))
         {
           fpi_ssm_next_state (ssm);
@@ -1522,10 +1546,17 @@ egismoc_identify_check_cb (FpDevice *device,
       if (!fpi_sdcp_verify_authorized_identity (sdcp_dev, host_nonce,
                                                 enrollment_id, device_mac))
         {
+          /*
+           * The most likely cause is a stale claim: the device has a newer
+           * connection than the one we restored from cache. Drop it so the
+           * next attempt reconnects, and ask the user to scan again.
+           */
+          fpi_sdcp_device_reset_claim (sdcp_dev);
           fpi_ssm_mark_failed (self->task_ssm,
-                               fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
-                                                         "Device SDCP Identify "
-                                                         "response was not valid"));
+                               fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL,
+                                                         "Secure connection to the "
+                                                         "device was out of date, "
+                                                         "please try again"));
           return;
         }
 
